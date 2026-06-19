@@ -104,9 +104,27 @@ playing in true-random order and shows a live "now playing" feed.
 # Skip the prompts by naming the playlist and/or device (partial match works)
 python spotify_random.py --playlist "Liked Road Trip" --device "Phone"
 
-# Start playback without the live now-playing feed
+# Start playback without the live monitor
 python spotify_random.py --no-monitor
+
+# Auto-skip each track after 90 seconds (1:30) while monitoring
+python spotify_random.py --skip-after 90
+
+# Control-only mode: skip/auto-skip while something is already playing
+python spotify_random.py --control-only --skip-after 90
 ```
+
+### Playback controls (during monitor)
+
+While the monitor is running:
+
+| Key | Action |
+| --- | --- |
+| `n` or Enter | Skip to next track |
+| `q` | Stop monitoring (music keeps playing) |
+
+With `--skip-after SECONDS`, each track auto-skips once playback reaches that
+time (e.g. `--skip-after 90` for 1 minute 30 seconds).
 
 ---
 
@@ -148,6 +166,72 @@ python spotify_random.py --no-monitor
 - Your credentials live in `.env` and the token in `.cache` — both are
   git-ignored. Never commit them.
 
+## API rate limits (important)
+
+Spotify **does not publish an exact number** of allowed requests (no official
+“X calls per minute” figure). Limits are enforced per app and depend on your
+**quota mode**. Official docs:
+
+- [Rate limits](https://developer.spotify.com/documentation/web-api/concepts/rate-limits)
+- [Quota modes (development vs extended)](https://developer.spotify.com/documentation/web-api/concepts/quota-modes)
+
+### What Spotify does publish
+
+| Topic | Detail |
+| --- | --- |
+| **Window** | Rolling **30 seconds** — too many calls in that window → **429 Too Many Requests** |
+| **Development mode** (default for personal apps) | **Lower** limit; meant for one account / small testing |
+| **Extended quota mode** | **Higher** limit; requires Spotify approval (organizations, large apps) |
+| **429 response** | Includes a **`Retry-After`** header (seconds to wait). Can be short (seconds) or very long (hours) if you keep hammering the API |
+| **Per-endpoint limits** | Some endpoints (e.g. playlist image upload) have their own caps |
+
+There is **no fixed public number** like “180 requests per 30 seconds” for dev
+mode — treat the limit as **low** and **undocumented**.
+
+### How many calls *this app* uses (rough guide)
+
+| Step | Typical calls |
+| --- | --- |
+| Login check + pick device | ~2 |
+| Load playlist list (first time) | ~1 (more if you have 50+ playlists) |
+| Load playlist list (**cached**, &lt;1h) | **0** |
+| Fetch tracks from a playlist | **1 per 100 songs** (620 songs ≈ 7 calls) |
+| Write scratch playlist | **1 per 100 songs** (620 songs ≈ 7 calls) |
+| Start playback | 1–2 |
+| **Monitor / auto-skip** (while running) | **~20–40 per minute** (polls playback every 1.5–3s) |
+| **Old per-track queueing** (removed) | Was **1 call per remaining track** — hit limits instantly on large playlists |
+
+**Example — one full run, 620-track playlist, with monitor for 10 minutes:**  
+~20 startup + ~14 fetch/write + ~200–400 monitor polls ≈ **250–450 calls** if
+you leave the monitor running. Re-running the script repeatedly while testing
+adds up fast.
+
+### How to stay under the limit
+
+1. **Don’t re-run in a loop while testing** — wait between attempts if you see 429.
+2. **Use cached playlists** — after one success, the list is stored in
+   `.playlist_cache.json` for 1 hour (no refetch).
+3. **Use `--playlist "Name"`** — skips loading/displaying the full list when cached.
+4. **Use `--control-only`** — only skip/timer controls; no shuffle/fetch/write.
+5. **Use `--no-monitor`** if you don’t need on-screen controls (monitor polls the API).
+6. **Prefer smaller playlists** for testing before running 2000+ track lists.
+7. Check your app’s **request graph** in the [Developer Dashboard](https://developer.spotify.com/dashboard) (open your app → stats).
+
+### If you get `429` / “rate/request limit”
+
+1. **Stop running the script** — do not retry in a loop.
+2. Read the **`Retry-After`** value (seconds). Wait at least that long; if it’s
+   huge (hours), wait **30–60 minutes** and try again, or try the next day.
+3. After one successful run, rely on **cache** + **`--playlist`** to minimize calls.
+
+```bash
+# Fewest calls when rate-limited but music is already playing:
+python spotify_random.py --control-only --skip-after 90
+
+# Next run after limit clears (uses cache if available):
+python spotify_random.py --playlist "Liked Songs" --skip-after 90
+```
+
 ## Troubleshooting
 
 | Problem | Fix |
@@ -159,3 +243,13 @@ python spotify_random.py --no-monitor
 | `404` no active device | Start playback on the device once, then rerun. |
 | "no playable tracks" / `403` on a playlist | You picked a playlist you follow but don't own. Choose one marked `own`. |
 | Browser redirect fails | Confirm the Redirect URI in the dashboard is exactly `http://127.0.0.1:8888/callback`. |
+| `429` / rate limit / long wait | Too many API calls. Stop retrying; wait (see **API rate limits** above). Use `--control-only` or cached `--playlist`. |
+
+## License
+
+This project is licensed under the [MIT License](LICENSE).
+
+## Contributing
+
+Contributions are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) for how to
+report issues, submit pull requests, and set up a dev environment.

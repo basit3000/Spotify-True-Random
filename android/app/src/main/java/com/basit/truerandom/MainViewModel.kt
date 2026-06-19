@@ -6,6 +6,9 @@ import androidx.lifecycle.viewModelScope
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 data class UiState(
@@ -14,17 +17,29 @@ data class UiState(
     val playlists: List<Playlist> = emptyList(),
     val status: String? = null,
     val error: String? = null,
+    val nowPlaying: PlaybackInfo? = null,
+    val skipAfterSeconds: Int = 0,
+    val monitoring: Boolean = false,
 )
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private val client = SpotifyClient(app)
+    private var monitorJob: Job? = null
 
-    var state by mutableStateOf(UiState(loggedIn = client.isLoggedIn))
+    var state by mutableStateOf(
+        UiState(
+            loggedIn = client.isLoggedIn,
+            skipAfterSeconds = client.skipAfterSeconds,
+        )
+    )
         private set
 
     init {
-        if (client.isLoggedIn) loadPlaylists()
+        if (client.isLoggedIn) {
+            loadPlaylists()
+            startPlaybackMonitor()
+        }
     }
 
     fun authorizeUrl(): String = client.buildAuthorizeUrl()
@@ -41,6 +56,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 .onSuccess {
                     state = state.copy(loggedIn = true, status = null)
                     loadPlaylists()
+                    startPlaybackMonitor()
                 }
                 .onFailure { e ->
                     state = state.copy(loading = false, error = e.message ?: "Sign-in failed")
@@ -75,15 +91,54 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     loading = false,
                     status = "Playing '${playlist.name}' in true-random order ($count tracks).",
                 )
+                startPlaybackMonitor()
             }.onFailure { e ->
                 state = state.copy(loading = false, status = null, error = friendly(e))
             }
         }
     }
 
+    fun skipNext() {
+        viewModelScope.launch {
+            runCatching { client.skipNext() }
+                .onFailure { e -> state = state.copy(error = friendly(e)) }
+        }
+    }
+
+    fun setSkipAfterSeconds(seconds: Int) {
+        val clamped = seconds.coerceIn(0, 600)
+        client.skipAfterSeconds = clamped
+        state = state.copy(skipAfterSeconds = clamped)
+    }
+
+    private fun startPlaybackMonitor() {
+        monitorJob?.cancel()
+        monitorJob = viewModelScope.launch {
+            state = state.copy(monitoring = true)
+            while (isActive) {
+                val skipAfter = state.skipAfterSeconds
+                val thresholdMs = skipAfter * 1000
+                runCatching { client.currentPlayback() }
+                    .onSuccess { pb ->
+                        state = state.copy(nowPlaying = pb)
+                        if (
+                            pb != null &&
+                            skipAfter > 0 &&
+                            pb.isPlaying &&
+                            pb.progressMs >= thresholdMs
+                        ) {
+                            runCatching { client.skipNext() }
+                        }
+                    }
+                delay(if (skipAfter > 0) 1500L else 3000L)
+            }
+        }
+    }
+
     fun logout() {
+        monitorJob?.cancel()
         client.logout()
-        state = UiState(loggedIn = false)
+        state = UiState(loggedIn = false, skipAfterSeconds = client.skipAfterSeconds)
     }
 
     fun clearError() {

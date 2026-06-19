@@ -56,9 +56,13 @@ const val CLIENT_ID = "your_client_id_here"
    registers as an available device.
 2. Open **True Random** → **Log in with Spotify** (a browser tab opens; approve).
 3. Tap any playlist → it shuffles and starts playing in true-random order.
-4. Control playback (skip/pause) from Spotify as normal.
+4. Use the **Now playing** panel at the top:
+   - **Skip** — jump to the next track immediately
+   - **Auto-skip after** — choose Off, 1:00, 1:30, 2:00, or 3:00; each track
+     skips automatically once it reaches that time (great when you only like the
+     first ~90 seconds of many songs)
 
-Each tap re-shuffles, so you get a fresh order every time.
+Each playlist tap re-shuffles, so you get a fresh order every time.
 
 ## Notes & limitations
 
@@ -71,6 +75,19 @@ Each tap re-shuffles, so you get a fresh order every time.
   across launches. (The desktop version handles huge playlists fully via a
   scratch playlist.)
 - Keep Spotify's own shuffle button **off** for true randomness.
+
+## API rate limits
+
+Same Spotify app / Client ID as the desktop tool → **shared rate limit**.
+
+Spotify does **not** publish an exact request count. Limits use a rolling
+**30-second window**; exceeding it returns **429** with a **`Retry-After`**
+header (seconds to wait). Development-mode apps have a **low, undocumented**
+cap. See the main [README rate limits section](../README.md#api-rate-limits-important)
+and [Spotify's official docs](https://developer.spotify.com/documentation/web-api/concepts/rate-limits).
+
+The Android app polls playback every 1.5–3s while the Now Playing panel is
+active (~20–40 calls/minute). Avoid hammering “play” on huge playlists back-to-back.
 
 ## How login works (PKCE)
 

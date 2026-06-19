@@ -10,23 +10,30 @@ import androidx.activity.viewModels
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -66,6 +73,20 @@ class MainActivity : ComponentActivity() {
             error = data.getQueryParameter("error"),
         )
     }
+}
+
+private fun formatMs(ms: Int): String {
+    val s = (ms / 1000).coerceAtLeast(0)
+    return "${s / 60}:${(s % 60).toString().padStart(2, '0')}"
+}
+
+private fun formatSkipLabel(seconds: Int): String = when (seconds) {
+    0 -> "Off"
+    60 -> "1:00"
+    90 -> "1:30"
+    120 -> "2:00"
+    180 -> "3:00"
+    else -> "${seconds}s"
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -124,12 +145,75 @@ fun AppScreen(viewModel: MainViewModel) {
                     CustomTabsIntent.Builder().build().launchUrl(context, Uri.parse(url))
                 })
             } else {
+                PlaybackControls(
+                    nowPlaying = state.nowPlaying,
+                    skipAfterSeconds = state.skipAfterSeconds,
+                    onSkip = viewModel::skipNext,
+                    onSkipAfterChange = viewModel::setSkipAfterSeconds,
+                )
+                Spacer(Modifier.height(12.dp))
                 PlaylistList(state, onPlay = viewModel::play)
             }
 
             if (state.loading) {
                 Spacer(Modifier.height(16.dp))
                 CircularProgressIndicator()
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PlaybackControls(
+    nowPlaying: PlaybackInfo?,
+    skipAfterSeconds: Int,
+    onSkip: () -> Unit,
+    onSkipAfterChange: (Int) -> Unit,
+) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp)) {
+            Text("Now playing", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(8.dp))
+            if (nowPlaying != null) {
+                Text(nowPlaying.trackName, style = MaterialTheme.typography.titleMedium)
+                Text(nowPlaying.artistNames, style = MaterialTheme.typography.bodySmall)
+                Text(
+                    "${formatMs(nowPlaying.progressMs)} / ${formatMs(nowPlaying.durationMs)}",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            } else {
+                Text(
+                    "Nothing playing — open Spotify or start a playlist below.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedButton(onClick = onSkip) {
+                    Icon(Icons.Filled.SkipNext, contentDescription = null)
+                    Spacer(Modifier.width(4.dp))
+                    Text("Skip")
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            Text("Auto-skip after", style = MaterialTheme.typography.labelLarge)
+            Spacer(Modifier.height(6.dp))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(0, 60, 90, 120, 180).forEach { sec ->
+                    FilterChip(
+                        selected = skipAfterSeconds == sec,
+                        onClick = { onSkipAfterChange(sec) },
+                        label = { Text(formatSkipLabel(sec)) },
+                    )
+                }
+            }
+            if (skipAfterSeconds > 0) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Each track skips automatically at ${formatSkipLabel(skipAfterSeconds)}.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
             }
         }
     }

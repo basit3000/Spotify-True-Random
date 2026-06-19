@@ -145,6 +145,21 @@ class SpotifyClient(context: Context) {
         }
     }
 
+    private suspend fun apiPost(path: String): Int = withContext(Dispatchers.IO) {
+        val empty = ByteArray(0).toRequestBody(null, 0, 0)
+        val req = Request.Builder()
+            .url("$API$path")
+            .header("Authorization", "Bearer ${validToken()}")
+            .post(empty)
+            .build()
+        http.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful && resp.code != 204) {
+                throw SpotifyApiError(resp.code, resp.body?.string().orEmpty())
+            }
+            resp.code
+        }
+    }
+
     suspend fun currentUserId(): String = apiGet("/me").getString("id")
 
     suspend fun ownedPlaylists(): List<Playlist> {
@@ -217,7 +232,41 @@ class SpotifyClient(context: Context) {
 
         val body = JSONObject().put("uris", JSONArray(toPlay))
         apiPut("/me/player/play?device_id=$deviceId", body)
+        prefs.edit().putString(KEY_DEVICE, deviceId).apply()
         return toPlay.size
+    }
+
+    fun savedDeviceId(): String? = prefs.getString(KEY_DEVICE, null)
+
+    var skipAfterSeconds: Int
+        get() = prefs.getInt(KEY_SKIP_AFTER, 0)
+        set(value) {
+            prefs.edit().putInt(KEY_SKIP_AFTER, value.coerceIn(0, 600)).apply()
+        }
+
+    suspend fun currentPlayback(): PlaybackInfo? {
+        val pb = runCatching { apiGet("/me/player") }.getOrNull() ?: return null
+        val item = pb.optJSONObject("item") ?: return null
+        val artists = item.optJSONArray("artists") ?: JSONArray()
+        val names = buildList {
+            for (i in 0 until artists.length()) {
+                add(artists.getJSONObject(i).optString("name", ""))
+            }
+        }.joinToString(", ")
+        return PlaybackInfo(
+            trackUri = item.optString("uri", ""),
+            trackName = item.optString("name", ""),
+            artistNames = names,
+            progressMs = pb.optInt("progress_ms", 0),
+            durationMs = item.optInt("duration_ms", 0),
+            isPlaying = pb.optBoolean("is_playing", false),
+        )
+    }
+
+    suspend fun skipNext() {
+        val device = savedDeviceId() ?: pickDeviceId()
+            ?: throw IllegalStateException("No Spotify device found.")
+        apiPost("/me/player/next?device_id=$device")
     }
 
     private fun secureShuffle(list: MutableList<String>) {
@@ -252,5 +301,7 @@ class SpotifyClient(context: Context) {
         private const val KEY_REFRESH = "refresh_token"
         private const val KEY_EXPIRES_AT = "expires_at"
         private const val KEY_VERIFIER = "pkce_verifier"
+        private const val KEY_DEVICE = "last_device_id"
+        private const val KEY_SKIP_AFTER = "skip_after_seconds"
     }
 }

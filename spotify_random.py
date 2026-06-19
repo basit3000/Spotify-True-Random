@@ -14,16 +14,22 @@ playback for Premium users).
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import os
 import random
 import sys
 import time
 
+try:
+    import msvcrt  # Windows: non-blocking key reads during playback monitor
+except ImportError:
+    msvcrt = None  # type: ignore
+
 # Spotipy logs HTTP errors at error level even when we catch and handle them
-# (e.g. the expected 413 for very large playlists). Silence its logger so users
-# don't see scary tracebacks for situations the app handles gracefully.
-logging.getLogger("spotipy").setLevel(logging.CRITICAL)
+# (e.g. the expected 413 for very large playlists). Keep warnings visible so
+# rate-limit retries don't look like a freeze; errors stay hidden.
+logging.getLogger("spotipy").setLevel(logging.WARNING)
 
 # Spotify track/playlist names contain emoji and non-Latin characters. On
 # Windows the default console codec (cp1252) crashes on those, so force UTF-8.
@@ -57,6 +63,8 @@ SCOPES = (
 # This needs only a handful of API calls regardless of size (no per-track queue
 # spamming that triggers rate limits).
 TEMP_PLAYLIST_NAME = "True Random (auto-generated)"
+PLAYLIST_CACHE_PATH = ".playlist_cache.json"
+PLAYLIST_CACHE_TTL_SEC = 3600  # reuse list for 1 hour to avoid API spam
 
 # Max tracks we'll send in a single /play call before falling back to playlist
 # mode. Spotify rejects larger payloads with HTTP 413 (verified: ~620 works,
@@ -92,7 +100,23 @@ def get_client() -> "spotipy.Spotify":
         cache_path=".cache",
         open_browser=True,
     )
-    return spotipy.Spotify(auth_manager=auth_manager, requests_timeout=15, retries=3)
+    return spotipy.Spotify(auth_manager=auth_manager, requests_timeout=15, retries=0)
+
+
+def _rate_limit_exit(exc: "spotipy.SpotifyException") -> None:
+    """Stop immediately on 429 instead of waiting hours for a retry."""
+    if exc.http_status != 429:
+        raise exc
+    sys.exit(
+        "Spotify rate limit hit (429). Too many API requests in a short time.\n\n"
+        "What to do:\n"
+        "  1. Stop running the script for a while (wait 30–60 minutes, or until tomorrow).\n"
+        "  2. Do NOT keep re-running — each attempt can extend the limit.\n"
+        "  3. Next time, use a cached playlist list (automatic after first success)\n"
+        "     or pass --playlist \"Name\" to skip fetching the full list.\n"
+        "  4. Use --control-only if you only need skip/timer controls on what's playing.\n\n"
+        f"Spotify said: {exc.msg or exc}"
+    )
 
 
 def ensure_premium(sp: "spotipy.Spotify") -> None:
@@ -161,21 +185,110 @@ def choose_device(sp: "spotipy.Spotify", preferred: str | None = None) -> str:
 # --------------------------------------------------------------------------- #
 # Playlists
 # --------------------------------------------------------------------------- #
-def choose_playlist(sp: "spotipy.Spotify", preferred: str | None = None) -> tuple[str, str]:
-    my_id = sp.current_user()["id"]
+def _load_playlist_cache(user_id: str) -> list[dict] | None:
+    if not os.path.isfile(PLAYLIST_CACHE_PATH):
+        return None
+    try:
+        with open(PLAYLIST_CACHE_PATH, encoding="utf-8") as f:
+            data = json.load(f)
+        if data.get("user_id") != user_id:
+            return None
+        age = time.time() - data.get("saved_at", 0)
+        if age > PLAYLIST_CACHE_TTL_SEC:
+            return None
+        return data.get("playlists") or None
+    except (OSError, json.JSONDecodeError, TypeError):
+        return None
 
-    playlists = []
-    results = sp.current_user_playlists(limit=50)
+
+def _load_stale_playlist_cache(user_id: str) -> list[dict] | None:
+    """Use when rate-limited — better than nothing."""
+    if not os.path.isfile(PLAYLIST_CACHE_PATH):
+        return None
+    try:
+        with open(PLAYLIST_CACHE_PATH, encoding="utf-8") as f:
+            data = json.load(f)
+        if data.get("user_id") != user_id:
+            return None
+        return data.get("playlists") or None
+    except (OSError, json.JSONDecodeError, TypeError):
+        return None
+
+
+def _save_playlist_cache(user_id: str, playlists: list[dict]) -> None:
+    slim = []
+    for p in playlists:
+        if not p:
+            continue
+        slim.append(
+            {
+                "id": p["id"],
+                "name": p.get("name", ""),
+                "owner": p.get("owner", {}),
+                "tracks": p.get("tracks", {}),
+            }
+        )
+    with open(PLAYLIST_CACHE_PATH, "w", encoding="utf-8") as f:
+        json.dump({"user_id": user_id, "saved_at": time.time(), "playlists": slim}, f)
+
+
+def _fetch_all_playlists(sp: "spotipy.Spotify") -> list[dict]:
+    playlists: list[dict] = []
+    try:
+        results = sp.current_user_playlists(limit=50)
+    except spotipy.SpotifyException as exc:
+        _rate_limit_exit(exc)
+        raise
     while results:
         playlists.extend(results["items"])
-        results = sp.next(results) if results.get("next") else None
+        print(f"  ...{len(playlists)} playlists loaded", flush=True)
+        try:
+            results = sp.next(results) if results.get("next") else None
+        except spotipy.SpotifyException as exc:
+            _rate_limit_exit(exc)
+            raise
+    return [p for p in playlists if p]
 
-    playlists = [p for p in playlists if p]  # guard against None entries
+
+def choose_playlist(
+    sp: "spotipy.Spotify",
+    user_id: str,
+    preferred: str | None = None,
+    *,
+    refresh: bool = False,
+) -> tuple[str, str]:
+    playlists: list[dict] | None = None
+    if not refresh:
+        playlists = _load_playlist_cache(user_id)
+        if playlists:
+            print(f"Using cached playlist list ({len(playlists)} playlists, <1h old).", flush=True)
+
+    if playlists is None:
+        print("Loading your playlists from Spotify...", flush=True)
+        try:
+            playlists = _fetch_all_playlists(sp)
+        except spotipy.SpotifyException as exc:
+            if exc.http_status == 429:
+                stale = _load_stale_playlist_cache(user_id)
+                if stale:
+                    print(
+                        "Rate limited — using older cached playlist list. "
+                        "Wait before refreshing.",
+                        flush=True,
+                    )
+                    playlists = stale
+                else:
+                    _rate_limit_exit(exc)
+            else:
+                raise
+        else:
+            _save_playlist_cache(user_id, playlists)
+
     if not playlists:
         sys.exit("No playlists found on your account.")
 
     def owned(p: dict) -> bool:
-        return p.get("owner", {}).get("id") == my_id
+        return p.get("owner", {}).get("id") == user_id
 
     if preferred:
         for p in playlists:
@@ -316,24 +429,89 @@ def start_true_random(
     )
 
 
-def now_playing_monitor(sp: "spotipy.Spotify") -> None:
-    """Poll playback and print each track as it starts. Ctrl+C to exit."""
-    print("\nNow playing your true-random order. Press Ctrl+C to stop monitoring")
-    print("(your music keeps playing).\n")
-    time.sleep(1.5)  # let Spotify register the new track before the first read
-    last_uri = None
+def skip_track(sp: "spotipy.Spotify", device_id: str) -> None:
+    sp.next_track(device_id=device_id)
+
+
+def _format_ms(ms: int) -> str:
+    s = max(0, ms // 1000)
+    return f"{s // 60}:{s % 60:02d}"
+
+
+def _read_key() -> str | None:
+    """Non-blocking single key (Windows). Returns None if nothing pressed."""
+    if msvcrt is None or not msvcrt.kbhit():
+        return None
+    ch = msvcrt.getwch()
+    if ch in ("\r", "\n"):
+        return "n"
+    return ch.lower()
+
+
+def playback_monitor(
+    sp: "spotipy.Spotify",
+    device_id: str,
+    *,
+    skip_after_sec: int = 0,
+) -> None:
+    """Poll playback, print track changes, optional auto-skip, manual skip keys."""
+    print("\nPlayback controls (music keeps playing if you quit monitoring):")
+    print("  n or Enter = skip to next track")
+    if skip_after_sec > 0:
+        print(f"  auto-skip  = after {skip_after_sec}s of each track")
+    print("  q          = stop monitoring\n")
+    time.sleep(1.5)
+    last_uri: str | None = None
+    skip_threshold_ms = skip_after_sec * 1000
+    poll_sec = 1.5 if skip_after_sec > 0 else 3.0
     try:
         while True:
+            key = _read_key()
+            if key == "q":
+                break
+            if key == "n":
+                try:
+                    skip_track(sp, device_id)
+                    print("  >> skipped")
+                    last_uri = None
+                except spotipy.SpotifyException as exc:
+                    print(f"  >> skip failed: {exc}")
+                time.sleep(0.5)
+                continue
+
             playback = sp.current_playback()
             if playback and playback.get("item"):
                 item = playback["item"]
+                progress = playback.get("progress_ms") or 0
                 if item["uri"] != last_uri:
                     last_uri = item["uri"]
                     artists = ", ".join(a["name"] for a in item["artists"])
-                    print(f"  ♪ {item['name']} — {artists}")
-            time.sleep(3)
+                    dur = item.get("duration_ms") or 0
+                    print(f"  ♪ {item['name']} — {artists}  [{_format_ms(progress)}/{_format_ms(dur)}]")
+
+                if (
+                    skip_threshold_ms > 0
+                    and playback.get("is_playing")
+                    and progress >= skip_threshold_ms
+                ):
+                    try:
+                        skip_track(sp, device_id)
+                        print(f"  >> auto-skipped at {_format_ms(progress)}")
+                        last_uri = None
+                    except spotipy.SpotifyException as exc:
+                        print(f"  >> auto-skip failed: {exc}")
+                    time.sleep(0.5)
+                    continue
+
+            time.sleep(poll_sec)
     except KeyboardInterrupt:
-        print("\nStopped monitoring. Enjoy your music!")
+        pass
+    print("\nStopped monitoring. Enjoy your music!")
+
+
+def now_playing_monitor(sp: "spotipy.Spotify", device_id: str) -> None:
+    """Legacy wrapper — use playback_monitor instead."""
+    playback_monitor(sp, device_id)
 
 
 # --------------------------------------------------------------------------- #
@@ -359,7 +537,24 @@ def main() -> None:
     parser.add_argument(
         "--no-monitor",
         action="store_true",
-        help="Don't show the live 'now playing' feed after starting playback.",
+        help="Don't show the live playback monitor after starting.",
+    )
+    parser.add_argument(
+        "--skip-after",
+        type=int,
+        default=0,
+        metavar="SECONDS",
+        help="Auto-skip each track after this many seconds (0 = off). Example: 90 for 1:30.",
+    )
+    parser.add_argument(
+        "--control-only",
+        action="store_true",
+        help="Skip shuffle/play; only attach playback controls to whatever is already playing.",
+    )
+    parser.add_argument(
+        "--refresh-playlists",
+        action="store_true",
+        help="Ignore cached playlist list and fetch fresh from Spotify.",
     )
     args = parser.parse_args()
 
@@ -368,7 +563,16 @@ def main() -> None:
     user_id = sp.current_user()["id"]
 
     device_id = choose_device(sp, args.device)
-    playlist_id, playlist_name = choose_playlist(sp, args.playlist)
+
+    if args.control_only:
+        if args.no_monitor:
+            sys.exit("--control-only needs the playback monitor; remove --no-monitor.")
+        playback_monitor(sp, device_id, skip_after_sec=args.skip_after)
+        return
+
+    playlist_id, playlist_name = choose_playlist(
+        sp, user_id, args.playlist, refresh=args.refresh_playlists
+    )
 
     print(f"\nFetching tracks from '{playlist_name}'...")
     try:
@@ -407,7 +611,7 @@ def main() -> None:
         raise
 
     if not args.no_monitor:
-        now_playing_monitor(sp)
+        playback_monitor(sp, device_id, skip_after_sec=args.skip_after)
     else:
         print("Playback started in true-random order.")
 
