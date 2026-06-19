@@ -1,0 +1,9 @@
+<resources>
+    <!-- Base window theme used before Compose draws. Compose itself uses
+         MaterialTheme in code, so this only needs to set up a no-action-bar
+         window. Uses a framework theme so we don't need AppCompat/Material XML. -->
+    <style name="Theme.SpotifyTrueRandom" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:statusBarColor">@color/ic_launcher_background</item>
+        <item name="android:windowBackground">@android:color/white</item>
+    </style>
+</resources>

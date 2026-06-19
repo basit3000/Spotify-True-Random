@@ -1,5 +1,9 @@
 # Spotify True Random
 
+> **Want it on your phone?** There's a native Android app in [`android/`](android/README.md)
+> (Kotlin + Jetpack Compose) — tap a playlist and it shuffles & plays in true
+> random order.
+
 Spotify's built-in shuffle isn't uniformly random — it clusters and weights
 tracks, so in a long session some songs get repeated while others rarely (or
 never) play. This little CLI fixes that:
