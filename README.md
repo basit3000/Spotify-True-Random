@@ -1,12 +1,12 @@
 # Spotify True Random
 
-> **Want it on your phone?** There's a native Android app in [`android/`](android/README.md)
-> (Kotlin + Jetpack Compose) — tap a playlist and it shuffles & plays in true
-> random order.
+> **Want a UI?** Run the local web app (`python webapp.py`) for desktop, or use
+> the native Android app in [`android/`](android/README.md). The CLI still works
+> for scripting and terminals.
 
 Spotify's built-in shuffle isn't uniformly random — it clusters and weights
 tracks, so in a long session some songs get repeated while others rarely (or
-never) play. This little CLI fixes that:
+never) play. This tool fixes that:
 
 1. Reads **every** track in a playlist you choose.
 2. Performs a **cryptographically-strong Fisher-Yates shuffle** (every ordering
@@ -88,6 +88,18 @@ to touch it again.
 Make sure Spotify is open on a device (phone or desktop) and has played/paused
 at least one song so it shows up as an available device.
 
+### Web UI (recommended on PC)
+
+```bash
+python webapp.py
+```
+
+Opens `http://127.0.0.1:5050` with device picker, playlist search, now-playing,
+skip, and auto-skip controls. Uses the same `.env` / `.cache` as the CLI.
+OAuth still uses `http://127.0.0.1:8888/callback` (already configured above).
+
+### CLI
+
 ```bash
 python spotify_random.py
 ```
@@ -97,6 +109,8 @@ file stores the token so you won't have to log in again.
 
 You'll be prompted to pick a **device** and a **playlist**, then it starts
 playing in true-random order and shows a live "now playing" feed.
+
+Shared logic lives in `spotify_core.py` (used by both the CLI and the web UI).
 
 ### Options
 
@@ -114,9 +128,9 @@ python spotify_random.py --skip-after 90
 python spotify_random.py --control-only --skip-after 90
 ```
 
-### Playback controls (during monitor)
+### Playback controls (during CLI monitor)
 
-While the monitor is running:
+While the monitor is running (Windows and Unix terminals):
 
 | Key | Action |
 | --- | --- |
@@ -237,6 +251,7 @@ python spotify_random.py --playlist "Liked Songs" --skip-after 90
 | Problem | Fix |
 | --- | --- |
 | `Missing config` | Create `.env` from `env.example` with valid credentials. |
+| Web UI won't open / blank | Run `pip install -r requirements.txt`, then `python webapp.py`. Check `http://127.0.0.1:5050`. |
 | `No Spotify devices found` | Open Spotify and play/pause a song to register the device. |
 | `403` on playback | The account isn't Premium. |
 | `403 ... owner of the app` | The account that created the app in the dashboard must have Premium. Recreate the app while logged in as your Premium account, update `.env`, delete `.cache`. (Or wait a few hours if you just upgraded.) |

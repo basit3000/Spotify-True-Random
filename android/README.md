@@ -36,7 +36,15 @@ const val CLIENT_ID = "your_client_id_here"
 
 (No secret needed.)
 
-### 3. Open in Android Studio and run
+If you previously logged in before playlist-modify scopes were added, **log out
+and log in again** so Spotify grants the new scopes (needed for large playlists).
+
+### 3. Create the scratch playlist (for large lists)
+Same as desktop: create an empty playlist named exactly
+`True Random (auto-generated)`. Required for playlists over ~650 tracks; also
+used to mirror the shuffled order so you can see it in Spotify.
+
+### 4. Open in Android Studio and run
 1. **File → Open** and select this `android/` folder.
 2. Let Gradle sync (Android Studio downloads Gradle and creates the wrapper
    automatically on first sync).
@@ -55,12 +63,12 @@ const val CLIENT_ID = "your_client_id_here"
 1. Open Spotify on your phone and start (then pause) any song, so the phone
    registers as an available device.
 2. Open **True Random** → **Log in with Spotify** (a browser tab opens; approve).
-3. Tap any playlist → it shuffles and starts playing in true-random order.
-4. Use the **Now playing** panel at the top:
+3. Pick a **device** (chips under Now playing), search/filter playlists if needed,
+   then tap a playlist → it shuffles and starts in true-random order.
+4. Use the **Now playing** panel:
+   - Progress bar + track info
    - **Skip** — jump to the next track immediately
-   - **Auto-skip after** — choose Off, 1:00, 1:30, 2:00, or 3:00; each track
-     skips automatically once it reaches that time (great when you only like the
-     first ~90 seconds of many songs)
+   - **Auto-skip after** — Off, 1:00, 1:30, 2:00, or 3:00
 
 Each playlist tap re-shuffles, so you get a fresh order every time.
 
@@ -69,11 +77,9 @@ Each playlist tap re-shuffles, so you get a fresh order every time.
 - **Premium only**, and **playlists you own only** (Spotify dev mode blocks
   reading other users' playlists).
 - A Spotify device must be available (open Spotify on the phone first).
-- **Large playlists (> 650 tracks):** Spotify's play endpoint caps how many
-  tracks can be sent at once, so the app plays a fresh random subset of 650 each
-  time. Because it re-randomizes on every tap, you'll still hear different songs
-  across launches. (The desktop version handles huge playlists fully via a
-  scratch playlist.)
+- **Large playlists (> 650 tracks):** uses the scratch playlist as playback
+  context (same approach as the desktop/web tools). Create
+  `True Random (auto-generated)` once if you use big lists.
 - Keep Spotify's own shuffle button **off** for true randomness.
 
 ## API rate limits

@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.util.Base64
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
 import okhttp3.OkHttpClient
@@ -125,7 +126,13 @@ class SpotifyClient(context: Context) {
             .build()
         http.newCall(req).execute().use { resp ->
             val text = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw SpotifyApiError(resp.code, text)
+            if (!resp.isSuccessful) {
+                throw SpotifyApiError(
+                    resp.code,
+                    text,
+                    retryAfter = resp.header("Retry-After")?.toIntOrNull(),
+                )
+            }
             if (text.isBlank()) JSONObject() else JSONObject(text)
         }
     }
@@ -139,26 +146,39 @@ class SpotifyClient(context: Context) {
             .build()
         http.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful && resp.code != 204) {
-                throw SpotifyApiError(resp.code, resp.body?.string().orEmpty())
+                throw SpotifyApiError(
+                    resp.code,
+                    resp.body?.string().orEmpty(),
+                    retryAfter = resp.header("Retry-After")?.toIntOrNull(),
+                )
             }
             resp.code
         }
     }
 
-    private suspend fun apiPost(path: String): Int = withContext(Dispatchers.IO) {
-        val empty = ByteArray(0).toRequestBody(null, 0, 0)
-        val req = Request.Builder()
-            .url("$API$path")
-            .header("Authorization", "Bearer ${validToken()}")
-            .post(empty)
-            .build()
-        http.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful && resp.code != 204) {
-                throw SpotifyApiError(resp.code, resp.body?.string().orEmpty())
+    private suspend fun apiPost(path: String, json: JSONObject? = null): Int =
+        withContext(Dispatchers.IO) {
+            val payload = if (json == null) {
+                ByteArray(0).toRequestBody(null, 0, 0)
+            } else {
+                json.toString().toRequestBody(JSON_MEDIA)
             }
-            resp.code
+            val req = Request.Builder()
+                .url("$API$path")
+                .header("Authorization", "Bearer ${validToken()}")
+                .post(payload)
+                .build()
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful && resp.code != 204) {
+                    throw SpotifyApiError(
+                        resp.code,
+                        resp.body?.string().orEmpty(),
+                        retryAfter = resp.header("Retry-After")?.toIntOrNull(),
+                    )
+                }
+                resp.code
+            }
         }
-    }
 
     suspend fun currentUserId(): String = apiGet("/me").getString("id")
 
@@ -183,7 +203,6 @@ class SpotifyClient(context: Context) {
             }
             url = if (page.isNull("next")) null else page.getString("next")
         }
-        // Only owned playlists are readable in Spotify dev mode (Feb 2026).
         return out.filter { it.ownedByMe }
     }
 
@@ -208,35 +227,116 @@ class SpotifyClient(context: Context) {
         return uris
     }
 
-    /** Returns the active device id, or the first available one, or null. */
-    suspend fun pickDeviceId(): String? {
+    suspend fun listDevices(): List<Device> {
         val devices = apiGet("/me/player/devices").optJSONArray("devices") ?: JSONArray()
-        var first: String? = null
+        val out = mutableListOf<Device>()
         for (i in 0 until devices.length()) {
             val d = devices.getJSONObject(i)
-            if (first == null) first = d.getString("id")
-            if (d.optBoolean("is_active", false)) return d.getString("id")
+            out.add(
+                Device(
+                    id = d.getString("id"),
+                    name = d.optString("name", "Unknown"),
+                    type = d.optString("type", "Unknown"),
+                    isActive = d.optBoolean("is_active", false),
+                )
+            )
         }
-        return first
+        return out
     }
 
-    /** Shuffle the URIs (SecureRandom) and start playback in that order. */
+    /** Returns the active device id, or the first available one, or null. */
+    suspend fun pickDeviceId(): String? {
+        val devices = listDevices()
+        return devices.firstOrNull { it.isActive }?.id ?: devices.firstOrNull()?.id
+    }
+
+    private suspend fun findScratchPlaylistId(userId: String): String? {
+        var url: String? = "$API/me/playlists?limit=50"
+        while (url != null) {
+            val page = apiGet(url)
+            val items = page.getJSONArray("items")
+            for (i in 0 until items.length()) {
+                val p = items.optJSONObject(i) ?: continue
+                val owner = p.optJSONObject("owner")?.optString("id") ?: ""
+                if (p.optString("name") == Config.TEMP_PLAYLIST_NAME && owner == userId) {
+                    return p.getString("id")
+                }
+            }
+            url = if (page.isNull("next")) null else page.getString("next")
+        }
+        return null
+    }
+
+    private suspend fun writeOrderToPlaylist(playlistId: String, uris: List<String>) {
+        val first = JSONArray(uris.take(100))
+        apiPut("/playlists/$playlistId/tracks", JSONObject().put("uris", first))
+        var i = 100
+        while (i < uris.size) {
+            val chunk = JSONArray(uris.subList(i, minOf(i + 100, uris.size)))
+            apiPost(
+                "/playlists/$playlistId/tracks",
+                JSONObject().put("uris", chunk),
+            )
+            i += 100
+        }
+    }
+
+    /**
+     * Shuffle the URIs (SecureRandom) and start playback in that order.
+     * Large lists use the scratch playlist as context (same as desktop).
+     */
     suspend fun playTrueRandom(deviceId: String, allUris: List<String>): Int {
         val shuffled = allUris.toMutableList()
         secureShuffle(shuffled)
-        val toPlay =
-            if (shuffled.size > Config.SINGLE_CALL_MAX) shuffled.subList(0, Config.SINGLE_CALL_MAX)
-            else shuffled
 
         runCatching { apiPut("/me/player/shuffle?state=false&device_id=$deviceId", null) }
 
-        val body = JSONObject().put("uris", JSONArray(toPlay))
-        apiPut("/me/player/play?device_id=$deviceId", body)
+        val me = currentUserId()
+        val scratchId = findScratchPlaylistId(me)
+        if (scratchId != null) {
+            writeOrderToPlaylist(scratchId, shuffled)
+        }
+
+        if (shuffled.size <= Config.SINGLE_CALL_MAX) {
+            try {
+                val body = JSONObject().put("uris", JSONArray(shuffled))
+                apiPut("/me/player/play?device_id=$deviceId", body)
+                prefs.edit().putString(KEY_DEVICE, deviceId).apply()
+                return shuffled.size
+            } catch (e: SpotifyApiError) {
+                if (e.code != 413) throw e
+            }
+        }
+
+        if (scratchId == null) {
+            throw IllegalStateException(
+                "This playlist is large enough to need the scratch playlist " +
+                    "\"${Config.TEMP_PLAYLIST_NAME}\". Create an empty playlist with " +
+                    "that exact name in Spotify, then try again."
+            )
+        }
+
+        // Force Spotify to reload playlist contents, then play as context.
+        apiPut(
+            "/me/player/play?device_id=$deviceId",
+            JSONObject().put("uris", JSONArray(listOf(shuffled[0]))),
+        )
+        delay(1500)
+        apiPut(
+            "/me/player/play?device_id=$deviceId",
+            JSONObject()
+                .put("context_uri", "spotify:playlist:$scratchId")
+                .put("offset", JSONObject().put("position", 0)),
+        )
         prefs.edit().putString(KEY_DEVICE, deviceId).apply()
-        return toPlay.size
+        return shuffled.size
     }
 
     fun savedDeviceId(): String? = prefs.getString(KEY_DEVICE, null)
+
+    fun saveDeviceId(id: String) {
+        prefs.edit().putString(KEY_DEVICE, id).apply()
+    }
 
     var skipAfterSeconds: Int
         get() = prefs.getInt(KEY_SKIP_AFTER, 0)
@@ -253,6 +353,7 @@ class SpotifyClient(context: Context) {
                 add(artists.getJSONObject(i).optString("name", ""))
             }
         }.joinToString(", ")
+        val device = pb.optJSONObject("device")
         return PlaybackInfo(
             trackUri = item.optString("uri", ""),
             trackName = item.optString("name", ""),
@@ -260,13 +361,16 @@ class SpotifyClient(context: Context) {
             progressMs = pb.optInt("progress_ms", 0),
             durationMs = item.optInt("duration_ms", 0),
             isPlaying = pb.optBoolean("is_playing", false),
+            deviceId = device?.optString("id"),
+            deviceName = device?.optString("name"),
         )
     }
 
-    suspend fun skipNext() {
-        val device = savedDeviceId() ?: pickDeviceId()
+    suspend fun skipNext(deviceId: String? = null) {
+        val device = deviceId ?: savedDeviceId() ?: pickDeviceId()
             ?: throw IllegalStateException("No Spotify device found.")
         apiPost("/me/player/next?device_id=$device")
+        prefs.edit().putString(KEY_DEVICE, device).apply()
     }
 
     private fun secureShuffle(list: MutableList<String>) {
@@ -290,8 +394,22 @@ class SpotifyClient(context: Context) {
         return Base64.encodeToString(digest, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
     }
 
-    class SpotifyApiError(val code: Int, val bodyText: String) :
-        Exception("Spotify API error $code: $bodyText")
+    class SpotifyApiError(
+        val code: Int,
+        val bodyText: String,
+        val retryAfter: Int? = null,
+    ) : Exception(
+        buildString {
+            append("Spotify API error $code")
+            if (code == 429) {
+                append(": rate limited")
+                if (retryAfter != null) append(" (Retry-After: ${retryAfter}s)")
+                append(". Stop retrying and wait before trying again.")
+            } else if (bodyText.isNotBlank()) {
+                append(": $bodyText")
+            }
+        }
+    )
 
     companion object {
         private const val API = "https://api.spotify.com/v1"

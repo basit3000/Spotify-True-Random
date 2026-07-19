@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>True Random</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700;1,9..40,400&family=Outfit:wght@500;600;700;800&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/static/styles.css" />
+  </head>
+  <body>
+    <div class="atmosphere" aria-hidden="true"></div>
+    <div class="app">
+      <header class="hero">
+        <p class="eyebrow">Spotify · Premium</p>
+        <h1 class="brand">True Random</h1>
+        <p class="tagline">Every track once. Cryptographically shuffled. No Spotify bias.</p>
+        <p id="user-line" class="user-line" hidden></p>
+      </header>
+
+      <section id="now-playing" class="now-playing" hidden>
+        <div class="np-meta">
+          <span class="np-label">Now playing</span>
+          <h2 id="np-track" class="np-track">—</h2>
+          <p id="np-artists" class="np-artists">—</p>
+        </div>
+        <div class="np-progress">
+          <div class="bar"><div id="np-bar" class="bar-fill"></div></div>
+          <div class="times">
+            <span id="np-progress">0:00</span>
+            <span id="np-duration">0:00</span>
+          </div>
+        </div>
+        <div class="np-actions">
+          <button type="button" id="btn-skip" class="btn primary">Skip</button>
+          <div class="skip-chips" id="skip-chips" role="group" aria-label="Auto-skip after">
+            <button type="button" data-sec="0" class="chip active">Off</button>
+            <button type="button" data-sec="60" class="chip">1:00</button>
+            <button type="button" data-sec="90" class="chip">1:30</button>
+            <button type="button" data-sec="120" class="chip">2:00</button>
+            <button type="button" data-sec="180" class="chip">3:00</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h2>Device</h2>
+          <button type="button" id="btn-refresh-devices" class="btn ghost">Refresh</button>
+        </div>
+        <select id="device-select" class="select" aria-label="Playback device">
+          <option value="">Loading devices…</option>
+        </select>
+      </section>
+
+      <section class="panel playlists-panel">
+        <div class="panel-head">
+          <h2>Playlists</h2>
+          <button type="button" id="btn-refresh-playlists" class="btn ghost">Refresh</button>
+        </div>
+        <label class="search-wrap">
+          <span class="sr-only">Search playlists</span>
+          <input
+            type="search"
+            id="playlist-search"
+            class="search"
+            placeholder="Search your playlists…"
+            autocomplete="off"
+          />
+        </label>
+        <p id="playlist-hint" class="hint"></p>
+        <ul id="playlist-list" class="playlist-list"></ul>
+      </section>
+
+      <div id="toast" class="toast" hidden role="status"></div>
+      <div id="loading" class="loading" hidden>
+        <div class="spinner"></div>
+        <span id="loading-text">Working…</span>
+      </div>
+    </div>
+    <script src="/static/app.js"></script>
+  </body>
+</html>

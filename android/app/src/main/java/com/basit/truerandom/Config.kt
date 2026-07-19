@@ -24,9 +24,13 @@ object Config {
         "user-modify-playback-state",
         "playlist-read-private",
         "playlist-read-collaborative",
+        "playlist-modify-private",
+        "playlist-modify-public",
     )
 
     // Spotify's /play endpoint rejects very large URI payloads (HTTP 413).
-    // Lists longer than this are truncated to a fresh random subset each launch.
+    // Above this size we write into the scratch playlist and play it as context.
     const val SINGLE_CALL_MAX = 650
+
+    const val TEMP_PLAYLIST_NAME = "True Random (auto-generated)"
 }

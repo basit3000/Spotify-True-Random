@@ -15,6 +15,9 @@ data class UiState(
     val loggedIn: Boolean = false,
     val loading: Boolean = false,
     val playlists: List<Playlist> = emptyList(),
+    val devices: List<Device> = emptyList(),
+    val selectedDeviceId: String? = null,
+    val searchQuery: String = "",
     val status: String? = null,
     val error: String? = null,
     val nowPlaying: PlaybackInfo? = null,
@@ -26,11 +29,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private val client = SpotifyClient(app)
     private var monitorJob: Job? = null
+    private var autoSkippedUri: String? = null
 
     var state by mutableStateOf(
         UiState(
             loggedIn = client.isLoggedIn,
             skipAfterSeconds = client.skipAfterSeconds,
+            selectedDeviceId = client.savedDeviceId(),
         )
     )
         private set
@@ -38,6 +43,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     init {
         if (client.isLoggedIn) {
             loadPlaylists()
+            loadDevices()
             startPlaybackMonitor()
         }
     }
@@ -56,6 +62,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 .onSuccess {
                     state = state.copy(loggedIn = true, status = null)
                     loadPlaylists()
+                    loadDevices()
                     startPlaybackMonitor()
                 }
                 .onFailure { e ->
@@ -75,18 +82,48 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun loadDevices() {
+        viewModelScope.launch {
+            runCatching { client.listDevices() }
+                .onSuccess { devices ->
+                    val preferred = state.selectedDeviceId
+                        ?: client.savedDeviceId()
+                        ?: devices.firstOrNull { it.isActive }?.id
+                        ?: devices.firstOrNull()?.id
+                    state = state.copy(devices = devices, selectedDeviceId = preferred)
+                    preferred?.let { client.saveDeviceId(it) }
+                }
+                .onFailure { e ->
+                    state = state.copy(error = friendly(e))
+                }
+        }
+    }
+
+    fun selectDevice(deviceId: String) {
+        client.saveDeviceId(deviceId)
+        state = state.copy(selectedDeviceId = deviceId)
+    }
+
+    fun setSearchQuery(query: String) {
+        state = state.copy(searchQuery = query)
+    }
+
     fun play(playlist: Playlist) {
         state = state.copy(loading = true, error = null, status = "Loading '${playlist.name}'...")
         viewModelScope.launch {
             runCatching {
                 val uris = client.playlistTrackUris(playlist.id)
                 if (uris.isEmpty()) throw IllegalStateException("No playable tracks in this playlist.")
-                val device = client.pickDeviceId()
+                val device = state.selectedDeviceId
+                    ?: client.pickDeviceId()
                     ?: throw IllegalStateException(
                         "No Spotify device found. Open Spotify on this phone (play/pause a song), then try again."
                     )
+                client.saveDeviceId(device)
+                state = state.copy(selectedDeviceId = device)
                 client.playTrueRandom(device, uris)
             }.onSuccess { count ->
+                autoSkippedUri = null
                 state = state.copy(
                     loading = false,
                     status = "Playing '${playlist.name}' in true-random order ($count tracks).",
@@ -100,7 +137,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun skipNext() {
         viewModelScope.launch {
-            runCatching { client.skipNext() }
+            runCatching { client.skipNext(state.selectedDeviceId) }
+                .onSuccess { autoSkippedUri = null }
                 .onFailure { e -> state = state.copy(error = friendly(e)) }
         }
     }
@@ -108,6 +146,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun setSkipAfterSeconds(seconds: Int) {
         val clamped = seconds.coerceIn(0, 600)
         client.skipAfterSeconds = clamped
+        autoSkippedUri = null
         state = state.copy(skipAfterSeconds = clamped)
     }
 
@@ -121,13 +160,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 runCatching { client.currentPlayback() }
                     .onSuccess { pb ->
                         state = state.copy(nowPlaying = pb)
+                        if (pb?.deviceId != null && state.selectedDeviceId == null) {
+                            state = state.copy(selectedDeviceId = pb.deviceId)
+                        }
                         if (
                             pb != null &&
                             skipAfter > 0 &&
                             pb.isPlaying &&
-                            pb.progressMs >= thresholdMs
+                            pb.progressMs >= thresholdMs &&
+                            pb.trackUri.isNotEmpty() &&
+                            pb.trackUri != autoSkippedUri
                         ) {
-                            runCatching { client.skipNext() }
+                            runCatching { client.skipNext(state.selectedDeviceId ?: pb.deviceId) }
+                                .onSuccess { autoSkippedUri = pb.trackUri }
                         }
                     }
                 delay(if (skipAfter > 0) 1500L else 3000L)
@@ -138,11 +183,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun logout() {
         monitorJob?.cancel()
         client.logout()
-        state = UiState(loggedIn = false, skipAfterSeconds = client.skipAfterSeconds)
+        autoSkippedUri = null
+        state = UiState(loggedIn = false, skipAfterSeconds = 0)
     }
 
     fun clearError() {
         state = state.copy(error = null)
+    }
+
+    fun clearStatus() {
+        state = state.copy(status = null)
     }
 
     private fun friendly(e: Throwable): String {
@@ -151,6 +201,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             401 -> "Session expired. Please log out and back in."
             403 -> "Forbidden (403). Make sure your account is Premium and the app owner has Premium."
             404 -> "No active device. Open Spotify on this phone and play/pause a song."
+            429 -> e.message ?: "Rate limited. Wait before trying again."
             else -> e.message ?: "Something went wrong."
         }
     }

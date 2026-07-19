@@ -7,4 +7,13 @@ data class PlaybackInfo(
     val progressMs: Int,
     val durationMs: Int,
     val isPlaying: Boolean,
+    val deviceId: String? = null,
+    val deviceName: String? = null,
+)
+
+data class Device(
+    val id: String,
+    val name: String,
+    val type: String,
+    val isActive: Boolean,
 )
