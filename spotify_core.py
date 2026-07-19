@@ -179,9 +179,8 @@ def raise_for_spotify(exc: "spotipy.SpotifyException") -> None:
     raise exc
 
 
-def get_client(*, open_browser: bool = True) -> "spotipy.Spotify":
+def _require_env() -> None:
     load_dotenv()
-
     missing = [
         var
         for var in ("SPOTIPY_CLIENT_ID", "SPOTIPY_CLIENT_SECRET", "SPOTIPY_REDIRECT_URI")
@@ -195,12 +194,45 @@ def get_client(*, open_browser: bool = True) -> "spotipy.Spotify":
             "See the README for step-by-step setup."
         )
 
-    auth_manager = SpotifyOAuth(
+
+def make_oauth(*, open_browser: bool = True) -> "SpotifyOAuth":
+    _require_env()
+    return SpotifyOAuth(
         scope=SCOPES,
         cache_path=".cache",
         open_browser=open_browser,
     )
+
+
+def has_cached_token() -> bool:
+    """True if .cache already has a usable (or refreshable) token."""
+    try:
+        oauth = make_oauth(open_browser=False)
+    except ConfigError:
+        return False
+    return oauth.get_cached_token() is not None
+
+
+def get_client(*, open_browser: bool = True) -> "spotipy.Spotify":
+    auth_manager = make_oauth(open_browser=open_browser)
     return spotipy.Spotify(auth_manager=auth_manager, requests_timeout=15, retries=0)
+
+
+def ensure_token(sp: "spotipy.Spotify", *, open_browser: bool = True) -> None:
+    """Acquire / refresh an access token. May open the browser if open_browser=True."""
+    auth = sp.auth_manager
+    if auth is None:
+        raise AuthError("No auth manager configured.")
+    token = auth.get_cached_token()
+    if token:
+        return
+    if not open_browser:
+        raise AuthError(
+            "Not logged in to Spotify. Approve access in the browser when prompted, "
+            "or run the CLI once (`python spotify_random.py`) to create a .cache file."
+        )
+    # Interactive local-server OAuth (blocks until the user finishes in the browser).
+    auth.get_access_token(as_dict=False, check_cache=False)
 
 
 def ensure_premium(sp: "spotipy.Spotify") -> UserInfo:

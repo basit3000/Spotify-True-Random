@@ -94,9 +94,16 @@ at least one song so it shows up as an available device.
 python webapp.py
 ```
 
-Opens `http://127.0.0.1:5050` with device picker, playlist search, now-playing,
-skip, and auto-skip controls. Uses the same `.env` / `.cache` as the CLI.
-OAuth still uses `http://127.0.0.1:8888/callback` (already configured above).
+1. In the **terminal**, it checks Spotify login first. If needed, a browser tab
+   opens so you can approve access — finish that before using the UI.
+2. Then it opens `http://127.0.0.1:5050` with device picker, playlist search,
+   now-playing, skip, and auto-skip controls.
+
+Uses the same `.env` / `.cache` as the CLI. OAuth still uses
+`http://127.0.0.1:8888/callback` (already configured above).
+
+If the page says you’re not logged in, stop the server (`Ctrl+C`), run
+`python webapp.py` again, and complete the Spotify approve step.
 
 ### CLI
 

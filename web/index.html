@@ -10,7 +10,7 @@
       href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700;1,9..40,400&family=Outfit:wght@500;600;700;800&display=swap"
       rel="stylesheet"
     />
-    <link rel="stylesheet" href="/static/styles.css" />
+    <link rel="stylesheet" href="/static/styles.css?v=2" />
   </head>
   <body>
     <div class="atmosphere" aria-hidden="true"></div>
@@ -19,7 +19,7 @@
         <p class="eyebrow">Spotify · Premium</p>
         <h1 class="brand">True Random</h1>
         <p class="tagline">Every track once. Cryptographically shuffled. No Spotify bias.</p>
-        <p id="user-line" class="user-line" hidden></p>
+        <p id="user-line" class="user-line">Starting…</p>
       </header>
 
       <section id="now-playing" class="now-playing" hidden>
@@ -47,34 +47,36 @@
         </div>
       </section>
 
-      <section class="panel">
-        <div class="panel-head">
-          <h2>Device</h2>
-          <button type="button" id="btn-refresh-devices" class="btn ghost">Refresh</button>
-        </div>
-        <select id="device-select" class="select" aria-label="Playback device">
-          <option value="">Loading devices…</option>
-        </select>
-      </section>
+      <div id="main-panels">
+        <section class="panel">
+          <div class="panel-head">
+            <h2>Device</h2>
+            <button type="button" id="btn-refresh-devices" class="btn ghost">Refresh</button>
+          </div>
+          <select id="device-select" class="select" aria-label="Playback device">
+            <option value="">Loading devices…</option>
+          </select>
+        </section>
 
-      <section class="panel playlists-panel">
-        <div class="panel-head">
-          <h2>Playlists</h2>
-          <button type="button" id="btn-refresh-playlists" class="btn ghost">Refresh</button>
-        </div>
-        <label class="search-wrap">
-          <span class="sr-only">Search playlists</span>
-          <input
-            type="search"
-            id="playlist-search"
-            class="search"
-            placeholder="Search your playlists…"
-            autocomplete="off"
-          />
-        </label>
-        <p id="playlist-hint" class="hint"></p>
-        <ul id="playlist-list" class="playlist-list"></ul>
-      </section>
+        <section class="panel playlists-panel">
+          <div class="panel-head">
+            <h2>Playlists</h2>
+            <button type="button" id="btn-refresh-playlists" class="btn ghost">Refresh</button>
+          </div>
+          <label class="search-wrap">
+            <span class="sr-only">Search playlists</span>
+            <input
+              type="search"
+              id="playlist-search"
+              class="search"
+              placeholder="Search your playlists…"
+              autocomplete="off"
+            />
+          </label>
+          <p id="playlist-hint" class="hint"></p>
+          <ul id="playlist-list" class="playlist-list"></ul>
+        </section>
+      </div>
 
       <div id="toast" class="toast" hidden role="status"></div>
       <div id="loading" class="loading" hidden>
@@ -82,6 +84,6 @@
         <span id="loading-text">Working…</span>
       </div>
     </div>
-    <script src="/static/app.js"></script>
+    <script src="/static/app.js?v=2"></script>
   </body>
 </html>

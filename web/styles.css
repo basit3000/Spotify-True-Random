@@ -94,6 +94,13 @@ body {
   font-weight: 600;
 }
 
+.user-line .login-msg {
+  margin: 0;
+  max-width: 36rem;
+  color: var(--muted);
+  white-space: pre-wrap;
+}
+
 .now-playing,
 .panel {
   background: var(--surface);
@@ -390,13 +397,22 @@ body {
 .loading {
   position: fixed;
   inset: 0;
-  display: grid;
+  display: none;
   place-content: center;
   gap: 0.85rem;
   background: rgba(8, 12, 10, 0.55);
   backdrop-filter: blur(4px);
   z-index: 30;
   justify-items: center;
+}
+
+/* `display: grid` must not fight the HTML hidden attribute (that caused a stuck overlay). */
+.loading.is-on {
+  display: grid;
+}
+
+.loading[hidden] {
+  display: none !important;
 }
 
 .spinner {

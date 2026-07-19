@@ -3,6 +3,9 @@
     python webapp.py
 
 Opens http://127.0.0.1:5050 — uses the same .env / .cache as the CLI.
+
+Spotify login is completed in the terminal/browser *before* the UI loads, so the
+page is never stuck behind a spinner waiting on OAuth.
 """
 
 from __future__ import annotations
@@ -24,7 +27,9 @@ from spotify_core import (
     current_playback,
     device_to_public_dict,
     ensure_premium,
+    ensure_token,
     get_client,
+    has_cached_token,
     list_devices,
     load_playlists,
     play_playlist_true_random,
@@ -46,32 +51,75 @@ _user = None
 _skip_after = 0
 _last_device_id: str | None = None
 _auto_skipped_uri: str | None = None
+_login_error: str | None = None
 
 
 def _client():
+    """Return an authenticated client. Never opens a browser from a request thread."""
     global _sp, _user
     with _lock:
         if _sp is None:
-            _sp = get_client(open_browser=True)
-            _user = ensure_premium(_sp)
+            if not has_cached_token():
+                raise AuthError(
+                    "Not logged in. Stop the server (Ctrl+C), run python webapp.py "
+                    "again, and finish Spotify login in the browser window that opens."
+                )
+            sp = get_client(open_browser=False)
+            ensure_token(sp, open_browser=False)
+            _user = ensure_premium(sp)
+            _sp = sp
         return _sp, _user
+
+
+def _bootstrap_login() -> None:
+    """Interactive Spotify login before the web UI starts serving."""
+    global _sp, _user, _login_error
+    _login_error = None
+    try:
+        print("Checking Spotify login…")
+        sp = get_client(open_browser=True)
+        if not has_cached_token():
+            print(
+                "\nA browser window should open for Spotify login.\n"
+                "Approve access, then return here.\n"
+            )
+        ensure_token(sp, open_browser=True)
+        user = ensure_premium(sp)
+        with _lock:
+            _sp = sp
+            _user = user
+        print(f"Logged in as: {user.display_name}\n")
+    except (ConfigError, AuthError, RateLimitError, TrueRandomError) as exc:
+        _login_error = str(exc)
+        print(f"\nSpotify login failed:\n{exc}\n")
+        print("The web UI will still open — fix .env / login and restart.\n")
+    except Exception as exc:  # noqa: BLE001 — surface unexpected auth failures
+        _login_error = str(exc)
+        print(f"\nSpotify login failed:\n{exc}\n")
 
 
 def _err(exc: Exception, status: int = 400):
     body = {"error": str(exc)}
     if isinstance(exc, RateLimitError) and exc.retry_after is not None:
         body["retry_after"] = exc.retry_after
+    if isinstance(exc, AuthError):
+        body["needs_login"] = True
     return jsonify(body), status
 
 
 @app.get("/")
 def index():
-    return send_from_directory(WEB_DIR, "index.html")
+    response = send_from_directory(WEB_DIR, "index.html")
+    # Avoid sticky cached HTML that points at old JS (stuck "Working…" overlay).
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @app.get("/static/<path:filename>")
 def static_files(filename: str):
-    return send_from_directory(WEB_DIR, filename)
+    response = send_from_directory(WEB_DIR, filename)
+    response.headers["Cache-Control"] = "no-cache"
+    return response
 
 
 @app.get("/api/me")
@@ -89,7 +137,9 @@ def api_me():
             }
         )
     except (ConfigError, AuthError) as exc:
-        return _err(exc, 401)
+        # Include any startup failure detail for the UI.
+        msg = _login_error or str(exc)
+        return _err(AuthError(msg) if not isinstance(exc, AuthError) else exc, 401)
     except RateLimitError as exc:
         return _err(exc, 429)
     except TrueRandomError as exc:
@@ -197,7 +247,6 @@ def api_playback():
     try:
         sp, _ = _client()
         pb = current_playback(sp)
-        # Server-side auto-skip (debounced per track URI)
         if (
             pb
             and _skip_after > 0
@@ -238,10 +287,12 @@ def api_control():
 
 def main() -> None:
     url = f"http://{HOST}:{PORT}/"
+    _bootstrap_login()
     print(f"True Random web UI → {url}")
     print("Press Ctrl+C to stop.\n")
-    threading.Timer(0.8, lambda: webbrowser.open(url)).start()
-    app.run(host=HOST, port=PORT, debug=False, use_reloader=False)
+    threading.Timer(0.6, lambda: webbrowser.open(url)).start()
+    # threaded=True so polling / skip requests don't block each other
+    app.run(host=HOST, port=PORT, debug=False, use_reloader=False, threaded=True)
 
 
 if __name__ == "__main__":

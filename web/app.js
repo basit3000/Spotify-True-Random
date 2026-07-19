@@ -20,32 +20,48 @@
     toast: $("toast"),
     loading: $("loading"),
     loadingText: $("loading-text"),
+    mainPanels: $("main-panels"),
   };
 
   let playlists = [];
   let skipAfter = 0;
   let pollTimer = null;
   let toastTimer = null;
+  let busyCount = 0;
 
   async function api(path, options = {}) {
-    const res = await fetch(path, {
-      headers: { "Content-Type": "application/json", ...(options.headers || {}) },
-      ...options,
-    });
-    let data = null;
+    const ctrl = new AbortController();
+    const timeoutMs = options.timeoutMs ?? 45000;
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     try {
-      data = await res.json();
-    } catch {
-      data = null;
-    }
-    if (!res.ok) {
-      const msg = (data && data.error) || `Request failed (${res.status})`;
-      const err = new Error(msg);
-      err.status = res.status;
-      err.retryAfter = data && data.retry_after;
+      const res = await fetch(path, {
+        headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+        signal: ctrl.signal,
+        ...options,
+      });
+      let data = null;
+      try {
+        data = await res.json();
+      } catch {
+        data = null;
+      }
+      if (!res.ok) {
+        const msg = (data && data.error) || `Request failed (${res.status})`;
+        const err = new Error(msg);
+        err.status = res.status;
+        err.retryAfter = data && data.retry_after;
+        err.needsLogin = Boolean(data && data.needs_login);
+        throw err;
+      }
+      return data;
+    } catch (err) {
+      if (err.name === "AbortError") {
+        throw new Error("Request timed out. Is python webapp.py still running?");
+      }
       throw err;
+    } finally {
+      clearTimeout(timer);
     }
-    return data;
   }
 
   function showToast(message, isError = false) {
@@ -59,12 +75,30 @@
       setTimeout(() => {
         els.toast.hidden = true;
       }, 350);
-    }, isError ? 7000 : 3500);
+    }, isError ? 8000 : 3500);
   }
 
+  /** Full-screen overlay only for user-triggered actions (play / refresh). */
   function setLoading(on, text = "Working…") {
-    els.loading.hidden = !on;
-    els.loadingText.textContent = text;
+    if (on) {
+      busyCount += 1;
+      els.loadingText.textContent = text;
+      els.loading.hidden = false;
+      els.loading.classList.add("is-on");
+    } else {
+      busyCount = Math.max(0, busyCount - 1);
+      if (busyCount === 0) {
+        els.loading.hidden = true;
+        els.loading.classList.remove("is-on");
+      }
+    }
+  }
+
+  function hideBootLoader() {
+    busyCount = 0;
+    if (!els.loading) return;
+    els.loading.hidden = true;
+    els.loading.classList.remove("is-on");
   }
 
   function setSkipChips(sec) {
@@ -74,12 +108,28 @@
     });
   }
 
+  function showLoggedOut(message) {
+    els.userLine.hidden = false;
+    els.userLine.innerHTML = "";
+    const p = document.createElement("p");
+    p.className = "login-msg";
+    p.textContent = message;
+    els.userLine.appendChild(p);
+    els.nowPlaying.hidden = true;
+    if (els.mainPanels) els.mainPanels.hidden = true;
+  }
+
+  function showLoggedIn() {
+    els.nowPlaying.hidden = false;
+    if (els.mainPanels) els.mainPanels.hidden = false;
+  }
+
   async function loadMe() {
-    const me = await api("/api/me");
+    const me = await api("/api/me", { timeoutMs: 20000 });
     els.userLine.hidden = false;
     els.userLine.innerHTML = `Logged in as <span>${escapeHtml(me.display_name)}</span>`;
     setSkipChips(me.skip_after || 0);
-    els.nowPlaying.hidden = false;
+    showLoggedIn();
     return me;
   }
 
@@ -140,7 +190,10 @@
   }
 
   async function loadPlaylists(refresh = false) {
-    const data = await api(`/api/playlists${refresh ? "?refresh=1" : ""}`);
+    els.playlistHint.textContent = refresh ? "Refreshing…" : "Loading playlists…";
+    const data = await api(`/api/playlists${refresh ? "?refresh=1" : ""}`, {
+      timeoutMs: 120000,
+    });
     playlists = data.playlists || [];
     els.playlistHint.textContent = data.cached
       ? `${playlists.length} playlists (cached)`
@@ -158,6 +211,7 @@
     try {
       const data = await api("/api/play", {
         method: "POST",
+        timeoutMs: 180000,
         body: JSON.stringify({
           playlist_id: p.id,
           playlist_name: p.name,
@@ -210,11 +264,11 @@
 
   async function pollPlayback() {
     try {
-      const data = await api("/api/playback");
+      const data = await api("/api/playback", { timeoutMs: 15000 });
       updateNowPlaying(data.playback);
       if (typeof data.skip_after === "number") setSkipChips(data.skip_after);
     } catch (err) {
-      if (err.status === 429) {
+      if (err.status === 429 || err.needsLogin) {
         showToast(err.message, true);
         stopPolling();
       }
@@ -297,19 +351,36 @@
   });
 
   async function boot() {
-    setLoading(true, "Connecting to Spotify…");
+    // Never block the whole page on a spinner during boot — show the hero immediately.
+    hideBootLoader();
+    els.playlistHint.textContent = "Connecting…";
+    els.userLine.hidden = false;
+    els.userLine.textContent = "Connecting to Spotify…";
+
     try {
       await loadMe();
+      els.playlistHint.textContent = "Loading playlists…";
       await Promise.all([loadDevices(), loadPlaylists(false)]);
       startPolling();
     } catch (err) {
       showToast(err.message, true);
-      els.userLine.hidden = false;
-      els.userLine.textContent = "Could not sign in. Check .env and try again.";
+      showLoggedOut(
+        err.needsLogin || err.status === 401
+          ? "Not logged in. In the terminal, stop the server (Ctrl+C), run python webapp.py again, and approve Spotify in the browser that opens."
+          : `Could not connect: ${err.message}`
+      );
+      els.playlistHint.textContent = "";
+      els.playlistList.innerHTML = "";
+      els.deviceSelect.innerHTML = "";
+      const opt = document.createElement("option");
+      opt.value = "";
+      opt.textContent = "Sign in first";
+      els.deviceSelect.appendChild(opt);
     } finally {
-      setLoading(false);
+      hideBootLoader();
     }
   }
 
+  hideBootLoader();
   boot();
 })();
