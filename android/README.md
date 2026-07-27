@@ -95,6 +95,10 @@ and [Spotify's official docs](https://developer.spotify.com/documentation/web-ap
 The Android app polls playback every 1.5–3s while the Now Playing panel is
 active (~20–40 calls/minute). Avoid hammering “play” on huge playlists back-to-back.
 
+Unlike the desktop CLI/web UI, Android does **not** keep a playlist-list disk
+cache — each full playlist load costs API calls. Auto-skip preference is
+persisted locally and clamped to **0–600** seconds.
+
 ## How login works (PKCE)
 
 1. The app generates a random `code_verifier` and its SHA-256 `code_challenge`.
