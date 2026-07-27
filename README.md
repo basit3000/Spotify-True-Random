@@ -94,16 +94,39 @@ at least one song so it shows up as an available device.
 python webapp.py
 ```
 
-1. In the **terminal**, it checks Spotify login first. If needed, a browser tab
-   opens so you can approve access — finish that before using the UI.
-2. Then it opens `http://127.0.0.1:5050` with device picker, playlist search,
-   now-playing, skip, and auto-skip controls.
+Served by Flask (`webapp.py` + static files under `web/`) on
+**`http://127.0.0.1:5050`** (host/port are hard-coded, not env-configurable).
 
-Uses the same `.env` / `.cache` as the CLI. OAuth still uses
-`http://127.0.0.1:8888/callback` (already configured above).
+1. In the **terminal**, login completes first (`_bootstrap_login`). If needed, a
+   browser tab opens for Spotify approve — finish that **before** using the UI.
+   Request handlers never open the browser (`open_browser=False`).
+2. The UI then opens with: device picker + refresh, playlist search, **Refresh**
+   (busts the playlist cache), now-playing, **Skip**, and auto-skip chips
+   **Off / 1:00 / 1:30 / 2:00 / 3:00** (same presets as Android; web clamps
+   `skip_after` to 0–600s).
+3. Playback is polled every **3s**, or **1.5s** when auto-skip is on. Auto-skip
+   runs **server-side** on `GET /api/playback` (once per track URI). Closing the
+   tab stops polling; music keeps playing on Spotify.
+4. Skip / auto-skip without starting a shuffle works like CLI `--control-only`.
+
+Uses the same `.env` / `.cache` / `.playlist_cache.json` as the CLI. OAuth still
+uses `http://127.0.0.1:8888/callback`. Requires `flask>=3.0.0` from
+`requirements.txt`.
 
 If the page says you’re not logged in, stop the server (`Ctrl+C`), run
 `python webapp.py` again, and complete the Spotify approve step.
+
+**Web API (local only):**
+
+| Method | Path | Role |
+| --- | --- | --- |
+| GET | `/api/me` | User + current `skip_after` |
+| GET | `/api/devices` | Available devices |
+| GET | `/api/playlists?refresh=` | Playlist list (`refresh=1` forces refetch) |
+| POST | `/api/play` | Start true-random play |
+| POST | `/api/skip` | Next track |
+| GET | `/api/playback` | Now playing; may auto-skip |
+| POST | `/api/control` | Set `skip_after` and/or device |
 
 ### CLI
 
@@ -117,13 +140,14 @@ file stores the token so you won't have to log in again.
 You'll be prompted to pick a **device** and a **playlist**, then it starts
 playing in true-random order and shows a live "now playing" feed.
 
-Shared logic lives in `spotify_core.py` (used by both the CLI and the web UI).
-
 ### Options
 
 ```bash
 # Skip the prompts by naming the playlist and/or device (partial match works)
 python spotify_random.py --playlist "Liked Road Trip" --device "Phone"
+
+# Force-refresh the playlist list cache (ignore .playlist_cache.json TTL)
+python spotify_random.py --refresh-playlists
 
 # Start playback without the live monitor
 python spotify_random.py --no-monitor
@@ -146,6 +170,22 @@ While the monitor is running (Windows and Unix terminals):
 
 With `--skip-after SECONDS`, each track auto-skips once playback reaches that
 time (e.g. `--skip-after 90` for 1 minute 30 seconds).
+
+---
+
+## Architecture
+
+| Component | Role |
+| --- | --- |
+| `spotify_core.py` | Shared auth, playlist cache, shuffle/playback, skip helpers (CLI + web) |
+| `spotify_random.py` | Interactive CLI |
+| `webapp.py` + `web/` | Local Flask UI on `127.0.0.1:5050` |
+| `android/` | Kotlin/Compose reimplementation (PKCE; does **not** import Python) |
+
+Key core constants: scratch playlist name `True Random (auto-generated)`,
+playlist cache `.playlist_cache.json` (1h TTL), `SINGLE_CALL_MAX = 650`.
+Spotipy client uses `requests_timeout=15` and **`retries=0`** so 429s fail fast
+instead of retry-storming.
 
 ---
 
@@ -227,6 +267,19 @@ mode — treat the limit as **low** and **undocumented**.
 you leave the monitor running. Re-running the script repeatedly while testing
 adds up fast.
 
+### Built-in safeguards
+
+- Spotipy is constructed with **`retries=0`** — a 429 fails immediately instead of
+  multiplying requests.
+- Playlist list is cached in `.playlist_cache.json` for **1 hour** (keyed by
+  Spotify user id). CLI `--refresh-playlists` or Web **Refresh** / `?refresh=1`
+  force a refetch.
+- If a playlist-list fetch hits **429** and any cache file exists for that user,
+  the app returns the **stale cache** (ignores TTL) rather than failing hard.
+- Auto-skip raises poll rate to ~1.5s (more calls/minute) — turn it off when
+  testing large playlists. On the web UI, a 429 on `/api/playback` stops client
+  polling.
+
 ### How to stay under the limit
 
 1. **Don’t re-run in a loop while testing** — wait between attempts if you see 429.
@@ -244,6 +297,8 @@ adds up fast.
 2. Read the **`Retry-After`** value (seconds). Wait at least that long; if it’s
    huge (hours), wait **30–60 minutes** and try again, or try the next day.
 3. After one successful run, rely on **cache** + **`--playlist`** to minimize calls.
+   Web UI may keep serving a stale playlist list after a 429; use **Refresh**
+   only after the limit clears.
 
 ```bash
 # Fewest calls when rate-limited but music is already playing:
